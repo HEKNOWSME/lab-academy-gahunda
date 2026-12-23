@@ -1,15 +1,22 @@
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import type { BookingStatus } from '@gahunda/contract';
 import { formatMoney } from '@gahunda/kit';
 import { Clock } from '../common/clock.js';
 import { manageToken } from '../common/secrets.js';
 import type { Env } from '../config/env.js';
-import type { Prisma } from '../generated/prisma/client.js';
+import type { JobKind, Prisma } from '../generated/prisma/client.js';
 import { JobsService } from '../jobs/jobs.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { Mailer } from './mailer.js';
 
-type MessageKind = 'BOOKING_CONFIRMED' | 'BOOKING_REMINDER' | 'BOOKING_CANCELLED';
+/** When a message still makes sense. Hours may lie between writing a job down and doing it. */
+const STILL_TRUE = {
+  BOOKING_CONFIRMED: ['CONFIRMED'],
+  BOOKING_REMINDER: ['CONFIRMED'],
+  BOOKING_CANCELLED: ['CANCELLED'],
+} satisfies Partial<Record<JobKind, readonly BookingStatus[]>>;
+type MessageKind = keyof typeof STILL_TRUE;
 const REMINDER_HOURS = 24;
 
 @Injectable()
@@ -45,7 +52,7 @@ export class MessagesService implements OnModuleInit {
     const b = await this.prisma.forTenant(businessId, (tx) =>
       tx.booking.findFirst({ where: { id: bookingId, businessId }, include: { service: { select: { name: true } }, resource: { select: { name: true } }, business: { select: { name: true, slug: true, timeZone: true, currency: true } } } }),
     );
-    if (!b?.customerEmail) return;
+    if (!b?.customerEmail || !(STILL_TRUE[kind] as readonly BookingStatus[]).includes(b.status)) return;
     const { business } = b;
     const part = (options: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat('en-GB', { timeZone: business.timeZone, ...options }).format(b.startsAt);
     const when = `${part({ weekday: 'long', day: 'numeric', month: 'long' })} at ${part({ hour: '2-digit', minute: '2-digit' })}`;

@@ -1,12 +1,13 @@
 import { Injectable, type MessageEvent } from '@nestjs/common';
 import type { Board, Business, CloseTicket, Ticket, WalkIn } from '@gahunda/contract';
 import { dayOf } from '@gahunda/kit';
-import { interval, map, startWith, switchMap, type Observable } from 'rxjs';
+import { distinctUntilChanged, endWith, ignoreElements, interval, map, merge, shareReplay, startWith, switchMap, takeUntil, throttleTime, type Observable } from 'rxjs';
 import type { Tenant } from '../auth/access.js';
 import { Clock } from '../common/clock.js';
 import { notFound, ProblemException } from '../common/problem.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { LiveUpdates } from './live-updates.js';
 
 type Tx = Prisma.TransactionClient;
 type Place = Pick<Business, 'timeZone'> & { id: string };
@@ -22,14 +23,18 @@ const toTicket = (t: TicketRow): Ticket => ({
   place: t.resource?.name ?? null,
   bookedFor: t.booking?.startsAt.toISOString() ?? null,
 });
+const BEAT_MS = 20_000;
 /** A DATE column has no time and no zone; Prisma writes it as midnight in UTC. */
 const dateOnly = (day: string) => new Date(`${day}T00:00:00Z`);
 
 @Injectable()
 export class QueueService {
+  private readonly boards = new Map<string, Observable<Board>>();
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly clock: Clock,
+    private readonly live: LiveUpdates,
   ) {}
 
   private async placeOf(where: { slug: string } | { id: string }): Promise<Place> {
@@ -57,14 +62,35 @@ export class QueueService {
     return { day, called: called.map((r) => ({ number: r.number, place: r.resource!.name })), waiting: rows.filter((r) => r.status === 'WAITING').map((r) => r.number) };
   }
 
-  /** Prototype: every screen asks the database again every five seconds, also at night. */
+  /**
+   * The board, and the whole board again after each change. Sending everything makes a lost connection harmless: the
+   * browser connects again and is up to date, with nothing to catch up on.
+   */
   async watch(slug: string): Promise<Observable<MessageEvent>> {
     const place = await this.placeOf({ slug });
-    return interval(5_000).pipe(
-      startWith(null),
-      switchMap(() => this.readBoard(place)),
-      map((data): MessageEvent => ({ data })),
-    );
+    // First listen, then read: a change in between would otherwise reach nobody.
+    await this.live.listening();
+    let board = this.boards.get(place.id);
+    if (!board) {
+      const changes = this.live.of(place.id);
+      const done = changes.pipe(ignoreElements(), endWith(null));
+      board = merge(changes, interval(60_000)).pipe(
+        takeUntil(done),
+        startWith(null),
+        // Ten changes in a moment are one new board, and the last one is never dropped.
+        throttleTime(200, undefined, { leading: true, trailing: true }),
+        switchMap(() => this.readBoard(place)),
+        distinctUntilChanged((a, b) => JSON.stringify(a) === JSON.stringify(b)),
+        // One query for all the screens and phones that watch this queue.
+        shareReplay({ bufferSize: 1, refCount: true }),
+      );
+      this.boards.set(place.id, board);
+    }
+    const over = this.live.of(place.id).pipe(ignoreElements(), endWith(null));
+    // A sign of life: proxies close a silent connection, writing is how we notice that somebody left, and a screen that
+    // hears nothing knows that its number may be old. An event and not a comment, which browsers keep to themselves.
+    const beats = interval(BEAT_MS).pipe(map((): MessageEvent => ({ type: 'beat', data: '' })));
+    return merge(board.pipe(map((data): MessageEvent => ({ data }))), beats).pipe(takeUntil(over));
   }
 
   async list({ businessId }: Tenant): Promise<Ticket[]> {
@@ -96,8 +122,10 @@ export class QueueService {
 
   private async join(tx: Tx, place: Place, ticket: { name: string; serviceId: string; turnAt: Date; resourceId?: string; bookingId?: string }): Promise<TicketRow> {
     const day = this.today(place);
-    const last = await tx.queueTicket.findFirst({ where: { businessId: place.id, day: dateOnly(day) }, orderBy: { number: 'desc' }, select: { number: true } });
-    const counter = { number: (last?.number ?? 0) + 1 };
+    // One statement that counts: with "read the highest, add one" two people at the desk get the same number.
+    const [counter] = await tx.$queryRaw<[{ number: number }]>`
+      INSERT INTO queue_days AS d (business_id, day, last_number) VALUES (${place.id}::uuid, ${day}::date, 1)
+      ON CONFLICT (business_id, day) DO UPDATE SET last_number = d.last_number + 1 RETURNING last_number AS number`;
     return tx.queueTicket.create({ data: { businessId: place.id, day: dateOnly(day), number: counter.number, ...ticket }, include: WITH_NAMES });
   }
 
@@ -111,11 +139,13 @@ export class QueueService {
       if (!room.length) throw notFound('room');
       const inside = await tx.queueTicket.findFirst({ where: { businessId, resourceId, day: dateOnly(day), status: 'CALLED' }, select: { number: true } });
       if (inside) throw new ProblemException(409, 'ROOM_BUSY', `Finish with number ${inside.number} first`);
-      const next = await tx.queueTicket.findFirst({
-        where: { businessId, day: dateOnly(day), status: 'WAITING', OR: [{ resourceId }, { resourceId: null, service: { resources: { some: { resourceId } } } }] },
-        orderBy: [{ turnAt: 'asc' }, { number: 'asc' }],
-        select: { id: true },
-      });
+      // Two rooms at once must not get one person. FOR UPDATE alone is enough for that; SKIP LOCKED also lets the second
+      // room take the next person now, and not wait until the first room's transaction is over.
+      const [next] = await tx.$queryRaw<{ id: string }[]>`
+        SELECT id FROM queue_tickets
+        WHERE business_id = ${businessId}::uuid AND day = ${day}::date AND status = 'WAITING'
+          AND (resource_id = ${resourceId}::uuid OR (resource_id IS NULL AND service_id IN (SELECT service_id FROM service_resources WHERE resource_id = ${resourceId}::uuid)))
+        ORDER BY turn_at, number LIMIT 1 FOR UPDATE SKIP LOCKED`;
       if (!next) throw new ProblemException(409, 'QUEUE_EMPTY', 'Nobody is waiting for this room');
       return toTicket(await tx.queueTicket.update({ where: { id: next.id }, data: { status: 'CALLED', resourceId, calledAt: this.clock.now() }, include: WITH_NAMES }));
     });
