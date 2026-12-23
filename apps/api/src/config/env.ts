@@ -39,8 +39,7 @@ export type Env = z.infer<typeof EnvSchema>;
 /** Lab 21 makes this work: until then staff mark a deposit as received. */
 export const paymentsMode = (_config: ConfigService<Env, true>): 'off' | 'practice' => 'off';
 
-/** Lab 19 makes this work: until then a booking takes no files. */
-export const filesMode = (_config: ConfigService<Env, true>): 'off' | 'local' | 's3' => 'off';
+export const filesMode = (config: ConfigService<Env, true>): 'off' | 'local' | 's3' => (config.get('S3_BUCKET', { infer: true }) ? 's3' : config.get('NODE_ENV', { infer: true }) === 'production' ? 'off' : 'local');
 
 /** The app refuses to start with a missing or malformed setting, and names it (never its value). */
 export function validateEnv(raw: Record<string, unknown>): Env {
