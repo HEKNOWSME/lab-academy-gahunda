@@ -1,7 +1,7 @@
 'use client';
 
 import { BOOKING_TRANSITIONS, type BookingStatus, type StaffBooking } from '@gahunda/contract';
-import { useState, useTransition } from 'react';
+import { useOptimistic, useState, useTransition } from 'react';
 import { setStatus } from './actions';
 
 const LABELS: Record<BookingStatus, string> = { PENDING: 'Waiting for deposit', CONFIRMED: 'Expected', ARRIVED: 'Here', DONE: 'Done', NO_SHOW: 'Did not come', CANCELLED: 'Cancelled' };
@@ -12,12 +12,13 @@ const DEPOSIT: Partial<Record<NonNullable<StaffBooking['payment']>, string>> = {
 /** The buttons come from the shared state machine, so the screen never offers what the API would refuse. */
 export function BookingRow({ business, booking, time }: { business: string; booking: StaffBooking; time: string }) {
   const [pending, start] = useTransition();
-  const { status } = booking;
+  // Shown at once; when the action ends, what the server says takes its place, whichever way it went.
+  const [status, show] = useOptimistic(booking.status);
   const [error, setError] = useState<string>();
   const move = (to: BookingStatus) =>
     start(async () => {
-      await setStatus(business, booking.id, to);
-      setError('Reload the page to see the change');
+      show(to);
+      setError((await setStatus(business, booking.id, to)).error);
     });
 
   return (
