@@ -13,3 +13,7 @@ minimumReleaseAgeExclude:
   - '@nestjs/core@12.7.6'
   - '@nestjs/platform-node@12.7.6'
   - '@nestjs/testing@12.7.6'
+# On a slow connection a download may take minutes. pnpm normally gives up after one.
+fetchTimeout: 300000
+fetchRetries: 5
+networkConcurrency: 16

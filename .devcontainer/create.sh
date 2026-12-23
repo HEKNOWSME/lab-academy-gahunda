@@ -2,8 +2,8 @@
 # Runs once, when the container is made.
 set -euo pipefail
 
-export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
-corepack enable
+# The image has pnpm, and pnpm fetches the version package.json asks for. (corepack may not write its links here.)
+command -v pnpm > /dev/null || npm install --global pnpm@11
 pnpm install --frozen-lockfile
 [ -f apps/api/.env ] || cp apps/api/.env.example apps/api/.env
 [ -f apps/web/.env.local ] || cp apps/web/.env.example apps/web/.env.local
