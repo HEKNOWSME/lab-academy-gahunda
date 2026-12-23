@@ -37,7 +37,7 @@ export class BusinessesService {
       queue: b.queue,
       payments: paymentsMode(this.config),
       files: filesMode(this.config) !== 'off',
-      assistant: false, // Lab 28: b.assistant
+      assistant: b.assistant,
       hours: b.hours.map(({ weekday, opens, closes }) => ({ weekday, opens, closes })),
       services: b.services.map((s) => ({ id: s.id, name: s.name, minutes: s.minutes, price: money(s.priceAmount), deposit: s.depositAmount === null ? null : money(s.depositAmount) })),
       resources: b.resources.map((r) => ({ id: r.id, name: r.name, serviceIds: r.services.map((s) => s.serviceId) })),
