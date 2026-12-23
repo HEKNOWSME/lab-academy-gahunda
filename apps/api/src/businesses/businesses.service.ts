@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Business, BusinessSummary } from '@gahunda/contract';
+import { notFound } from '../common/problem.js';
 import { filesMode, paymentsMode, type Env } from '../config/env.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
@@ -12,7 +13,7 @@ export class BusinessesService {
   ) {}
 
   list(): Promise<BusinessSummary[]> {
-    return this.prisma.business.findMany();
+    return this.prisma.business.findMany({ select: { slug: true, name: true, about: true }, orderBy: { name: 'asc' } });
   }
 
   async read(slug: string): Promise<Business> {
@@ -24,10 +25,10 @@ export class BusinessesService {
         resources: { orderBy: { name: 'asc' }, include: { services: { select: { serviceId: true } } } },
       },
     });
-    if (!b) return null as unknown as Business;
+    if (!b) throw notFound('business');
     const money = (amount: number) => ({ amount, currency: b.currency });
+    // Field by field: what the public sees is a decision, not whatever the table holds.
     return {
-      ...b,
       slug: b.slug,
       name: b.name,
       about: b.about,
