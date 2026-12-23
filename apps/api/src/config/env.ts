@@ -36,8 +36,7 @@ const EnvSchema = z
   .refine((e) => !e.S3_BUCKET || (e.S3_ACCESS_KEY_ID && e.S3_SECRET_ACCESS_KEY), { path: ['S3_ACCESS_KEY_ID'], message: 'A bucket needs S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY' });
 export type Env = z.infer<typeof EnvSchema>;
 
-/** Lab 21 makes this work: until then staff mark a deposit as received. */
-export const paymentsMode = (_config: ConfigService<Env, true>): 'off' | 'practice' => 'off';
+export const paymentsMode = (config: ConfigService<Env, true>): 'off' | 'practice' => config.get('PAYMENTS', { infer: true }) ?? (config.get('NODE_ENV', { infer: true }) === 'production' ? 'off' : 'practice');
 
 export const filesMode = (config: ConfigService<Env, true>): 'off' | 'local' | 's3' => (config.get('S3_BUCKET', { infer: true }) ? 's3' : config.get('NODE_ENV', { infer: true }) === 'production' ? 'off' : 'local');
 
