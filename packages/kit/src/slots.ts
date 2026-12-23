@@ -1,3 +1,5 @@
+import { Temporal } from 'temporal-polyfill';
+
 export interface OpenHours {
   /** ISO weekday: 1 is Monday. */
   weekday: number;
@@ -6,23 +8,24 @@ export interface OpenHours {
   closes: string;
 }
 
+/** Half-open: a booking that ends at 10:00 leaves 10:00 free. */
 export interface Span {
   startsAt: Date;
   endsAt: Date;
 }
 
-const HOUR = 3_600_000;
-/** Prototype: every business is in Kigali, two hours ahead of UTC. Lab 2 asks the time zone. */
-const kigali = (day: string, time: string) => new Date(`${day}T${time}:00+02:00`);
+const instant = (d: Date) => d.getTime();
+export const overlaps = (a: Span, b: Span): boolean => instant(a.startsAt) < instant(b.endsAt) && instant(b.startsAt) < instant(a.endsAt);
 
-export const overlaps = (a: Span, b: Span): boolean => a.startsAt.getTime() === b.startsAt.getTime();
-
-export function dayBounds(day: string, _timeZone: string): Span {
-  const startsAt = kigali(day, '00:00');
-  return { startsAt, endsAt: new Date(startsAt.getTime() + 24 * HOUR) };
+/** The first and last instant of a calendar day in a zone. A day is 23 or 25 hours long when clocks change. */
+export function dayBounds(day: string, timeZone: string): Span {
+  const date = Temporal.PlainDate.from(day);
+  const at = (d: Temporal.PlainDate) => new Date(d.toZonedDateTime(timeZone).epochMilliseconds);
+  return { startsAt: at(date), endsAt: at(date.add({ days: 1 })) };
 }
 
-export const dayOf = (moment: Date, _timeZone: string): string => new Date(moment.getTime() + 2 * HOUR).toISOString().slice(0, 10);
+export const dayOf = (moment: Date, timeZone: string): string =>
+  Temporal.Instant.fromEpochMilliseconds(moment.getTime()).toZonedDateTimeISO(timeZone).toPlainDate().toString();
 
 export interface SlotRequest {
   /** The calendar day, like "2027-01-05". */
@@ -40,16 +43,23 @@ export interface SlotRequest {
   noticeMinutes?: number;
 }
 
-/** The starts a customer can still choose. */
-export function freeSlots({ day, hours, minutes, every = 30, busy = [], now }: SlotRequest): Date[] {
+/**
+ * The starts a customer can still choose. Opening hours are wall-clock times ("we open at 8"); what comes out
+ * are instants, which mean the same moment for a customer in Kigali and one in Brussels.
+ */
+export function freeSlots({ day, timeZone, hours, minutes, every = 30, busy = [], now, noticeMinutes = 0 }: SlotRequest): Date[] {
+  const date = Temporal.PlainDate.from(day);
+  const earliest = now.getTime() + noticeMinutes * 60_000;
   const slots: Date[] = [];
   for (const h of hours) {
-    if (h.weekday !== new Date(day).getUTCDay()) continue;
-    const closes = kigali(day, h.closes).getTime();
-    for (let start = kigali(day, h.opens).getTime(); start < closes; start += every * 60_000) {
+    if (h.weekday !== date.dayOfWeek) continue;
+    const at = (time: string) => date.toZonedDateTime({ timeZone, plainTime: Temporal.PlainTime.from(time) }).epochMilliseconds;
+    const closes = at(h.closes);
+    // Steps are elapsed time, so a clock change inside the day never makes a slot shorter than the service.
+    for (let start = at(h.opens); start + minutes * 60_000 <= closes; start += every * 60_000) {
       const span = { startsAt: new Date(start), endsAt: new Date(start + minutes * 60_000) };
-      if (start >= now.getTime() && !busy.some((b) => overlaps(b, span))) slots.push(span.startsAt);
+      if (start >= earliest && !busy.some((b) => overlaps(b, span))) slots.push(span.startsAt);
     }
   }
-  return slots;
+  return slots.sort((a, b) => a.getTime() - b.getTime());
 }
