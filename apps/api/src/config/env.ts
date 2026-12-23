@@ -28,10 +28,12 @@ const EnvSchema = z
   /** For all visitors and businesses together. When they are spent, rules answer until the next day (UTC). */
   ASSISTANT_DAILY_TOKENS: z.coerce.number().int().min(0).default(300_000),
   /** The same value in the web app, which then says which visitor a request is for. */
-  PROXY_SECRET: z.string().optional(),
-  APP_SECRET: z.string(),
+  PROXY_SECRET: z.string().min(32, 'At least 32 characters').optional(),
+  APP_SECRET: z.string().min(32, 'At least 32 characters'),
   WEB_ORIGIN: z.url({ protocol: /^https?$/ }).transform((u) => new URL(u).origin),
-});
+})
+  .refine((e) => e.NODE_ENV !== 'production' || e.PROXY_SECRET, { path: ['PROXY_SECRET'], message: 'Without it all visitors share one rate limit' })
+  .refine((e) => !e.S3_BUCKET || (e.S3_ACCESS_KEY_ID && e.S3_SECRET_ACCESS_KEY), { path: ['S3_ACCESS_KEY_ID'], message: 'A bucket needs S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY' });
 export type Env = z.infer<typeof EnvSchema>;
 
 /** Lab 21 makes this work: until then staff mark a deposit as received. */
@@ -40,8 +42,9 @@ export const paymentsMode = (_config: ConfigService<Env, true>): 'off' | 'practi
 /** Lab 19 makes this work: until then a booking takes no files. */
 export const filesMode = (_config: ConfigService<Env, true>): 'off' | 'local' | 's3' => 'off';
 
-/** Prototype: a wrong setting is found out later, by a customer. */
+/** The app refuses to start with a missing or malformed setting, and names it (never its value). */
 export function validateEnv(raw: Record<string, unknown>): Env {
   const result = EnvSchema.safeParse(raw);
-  return (result.data ?? raw) as Env;
+  if (!result.success) throw new Error(`Check your environment variables:\n${z.prettifyError(result.error)}`);
+  return result.data;
 }

@@ -1,4 +1,4 @@
-import { Injectable, type OnModuleDestroy } from '@nestjs/common';
+import { Injectable, type OnApplicationShutdown } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaPg } from '@prisma/adapter-pg';
 import type { Env } from '../config/env.js';
@@ -6,7 +6,7 @@ import { PrismaClient, type Prisma } from '../generated/prisma/client.js';
 
 /** Connects on the first query, so the app starts even while a sleeping free database wakes up. */
 @Injectable()
-export class PrismaService extends PrismaClient implements OnModuleDestroy {
+export class PrismaService extends PrismaClient implements OnApplicationShutdown {
   constructor(config: ConfigService<Env, true>) {
     super({
       adapter: new PrismaPg({ connectionString: config.get('DATABASE_URL', { infer: true }), max: 10 }),
@@ -27,7 +27,8 @@ export class PrismaService extends PrismaClient implements OnModuleDestroy {
     });
   }
 
-  async onModuleDestroy(): Promise<void> {
+  /** Last of all. Nest runs onModuleDestroy while requests are still being answered, and they need the database. */
+  async onApplicationShutdown(): Promise<void> {
     await this.$disconnect();
   }
 }
