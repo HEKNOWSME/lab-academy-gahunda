@@ -1,9 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import { canBecome, type BookingStatus, type Page, type StaffBooking, type StaffBookingsQuery } from '@gahunda/contract';
-import { dayBounds } from '@gahunda/kit';
+import { dayBounds, decodeCursor, encodeCursor } from '@gahunda/kit';
 import type { Tenant } from '../auth/access.js';
 import { Clock } from '../common/clock.js';
-import { notFound, ProblemException } from '../common/problem.js';
+import { notFound, ProblemException, validationProblem } from '../common/problem.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { MessagesService } from '../messages/messages.service.js';
 import { PaymentsService } from '../payments/payments.service.js';
@@ -33,7 +33,8 @@ export class StaffBookingsService {
   ) {}
 
   async list({ businessId }: Tenant, { day, resource, cursor, limit }: StaffBookingsQuery): Promise<Page<StaffBooking>> {
-    const offset = Number(cursor ?? 0);
+    const after = cursor ? decodeCursor(cursor) : undefined;
+    if (after === null) throw validationProblem([{ message: 'Not a cursor from this list', path: ['cursor'] }]);
     const where: Prisma.BookingWhereInput[] = [{ businessId }];
     if (resource) where.push({ resourceId: resource });
     if (day) {
@@ -41,14 +42,14 @@ export class StaffBookingsService {
       const { startsAt, endsAt } = dayBounds(day, timeZone);
       where.push({ startsAt: { gte: startsAt, lt: endsAt } });
     }
+    if (after) where.push({ OR: [{ startsAt: { gt: after.at } }, { startsAt: after.at, id: { gt: after.id } }] });
     const rows = await this.prisma.forTenant(businessId, async (tx) => {
       await releaseHolds(tx, businessId, this.clock.now());
-      const found = await tx.booking.findMany({ where: { AND: where }, orderBy: { startsAt: 'asc' }, skip: offset, take: limit + 1 });
-      const full: BookingRow[] = [];
-      for (const { id } of found) full.push(await tx.booking.findUniqueOrThrow({ where: { id }, include: WITH_NAMES }));
-      return full;
+      return tx.booking.findMany({ where: { AND: where }, include: WITH_NAMES, orderBy: [{ startsAt: 'asc' }, { id: 'asc' }], take: limit + 1 });
     });
-    return { items: rows.slice(0, limit).map(toStaffBooking), nextCursor: rows.length > limit ? String(offset + limit) : null };
+    const items = rows.slice(0, limit);
+    const last = items.at(-1);
+    return { items: items.map(toStaffBooking), nextCursor: rows.length > limit && last ? encodeCursor({ at: last.startsAt, id: last.id }) : null };
   }
 
   setStatus({ businessId }: Tenant, id: string, status: BookingStatus): Promise<StaffBooking> {

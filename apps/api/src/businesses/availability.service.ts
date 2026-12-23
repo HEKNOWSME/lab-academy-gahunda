@@ -23,12 +23,16 @@ export class AvailabilityService {
     const { business } = service;
     const { startsAt, endsAt } = dayBounds(day, business.timeZone);
     const ids = service.resources.map((r) => r.resourceId);
+    // One query for the day, not one per resource (the N+1 of lab 13).
     const now = this.clock.now();
+    const bookings = await this.prisma.forTenant(business.id, (tx) =>
+      tx.booking.findMany({
+        where: { resourceId: { in: ids }, status: { not: 'CANCELLED' }, NOT: overdue(now), startsAt: { lt: endsAt }, endsAt: { gt: startsAt } },
+        select: { resourceId: true, startsAt: true, endsAt: true },
+      }),
+    );
     const free = new Map<number, string[]>();
     for (const id of ids) {
-      const busy = await this.prisma.forTenant(business.id, (tx) =>
-        tx.booking.findMany({ where: { resourceId: id, status: { not: 'CANCELLED' }, NOT: overdue(now), startsAt: { lt: endsAt }, endsAt: { gt: startsAt } }, select: { startsAt: true, endsAt: true } }),
-      );
       const slots = freeSlots({
         day,
         timeZone: business.timeZone,
@@ -36,7 +40,7 @@ export class AvailabilityService {
         minutes: service.minutes,
         every: business.slotMinutes,
         noticeMinutes: business.noticeMinutes,
-        busy,
+        busy: bookings.filter((b) => b.resourceId === id),
         now,
       });
       for (const s of slots) free.set(s.getTime(), [...(free.get(s.getTime()) ?? []), id]);
