@@ -1,0 +1,33 @@
+# Runs the checks of every lab you finished (labs/done.json), so what worked keeps working.
+name: Labs
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      db:
+        image: postgres:19-alpine
+        env:
+          POSTGRES_USER: gahunda
+          POSTGRES_PASSWORD: gahunda
+          POSTGRES_DB: gahunda
+        ports: ['5441:5432']
+        options: --health-cmd "pg_isready -U gahunda -d gahunda" --health-interval 2s --health-retries 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lab done

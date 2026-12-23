@@ -1,0 +1,20 @@
+# The database shares the network of the app, so it is at 127.0.0.1:5441 here too, and no setting changes.
+services:
+  app:
+    image: mcr.microsoft.com/devcontainers/typescript-node:24-bookworm
+    command: sleep infinity
+    volumes:
+      - ../..:/workspaces:cached
+  db:
+    image: postgres:19-alpine
+    command: postgres -p 5441
+    network_mode: service:app
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: gahunda
+      POSTGRES_PASSWORD: gahunda
+      POSTGRES_DB: gahunda
+    volumes:
+      - data:/var/lib/postgresql
+volumes:
+  data:

@@ -1,0 +1,20 @@
+{
+  "name": "gahunda",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.15.1",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "db:up": "docker compose up -d --wait",
+    "db:down": "docker compose stop",
+    "db:migrate": "pnpm --filter @gahunda/api db:migrate",
+    "db:seed": "pnpm --filter @gahunda/api db:seed",
+    "dev:api": "pnpm --filter @gahunda/api dev",
+    "dev:web": "pnpm --filter @gahunda/web dev",
+    "e2e": "pnpm --filter @gahunda/web e2e",
+    "lab": "node labs/lab.js"
+  }
+}

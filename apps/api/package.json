@@ -1,0 +1,52 @@
+{
+  "name": "@gahunda/api",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "postinstall": "prisma generate",
+    "build": "prisma generate && nest build",
+    "dev": "nest start --watch",
+    "start": "node dist/main.js",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "evals": "vitest run --config vitest.evals.config.ts",
+    "evals:collect": "tsx evals/collect.ts",
+    "db:migrate": "prisma migrate deploy && tsx prisma/app-role.ts",
+    "db:seed": "tsx prisma/seed.ts"
+  },
+  "dependencies": {
+    "@ai-sdk/google": "4.0.148",
+    "@ai-sdk/groq": "4.0.101",
+    "@gahunda/contract": "workspace:*",
+    "@gahunda/kit": "workspace:*",
+    "@modelcontextprotocol/server": "2.6.0",
+    "@nestjs/ai": "1.0.0",
+    "@nestjs/common": "12.7.6",
+    "@nestjs/config": "12.1.2",
+    "@nestjs/core": "12.7.6",
+    "@nestjs/mcp": "1.0.0",
+    "@nestjs/platform-node": "12.7.6",
+    "@nestjs/resilience": "1.0.0",
+    "@nestjs/storage": "1.0.0",
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1",
+    "ai": "7.1.16",
+    "dotenv": "18.0.10",
+    "pg": "8.23.1",
+    "reflect-metadata": "0.2.2",
+    "rxjs": "7.8.2",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.6.0",
+    "@nestjs/cli": "^12.0.0",
+    "@nestjs/testing": "12.7.6",
+    "@types/node": "^24.0.0",
+    "@types/pg": "8.23.1",
+    "prisma": "7.10.1",
+    "tsx": "^4.20.0",
+    "typescript": "6.0.3",
+    "vitest": "5.1.2"
+  }
+}

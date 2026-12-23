@@ -1,0 +1,15 @@
+packages:
+  - "apps/*"
+  - "packages/*"
+# pnpm runs a dependency's install script only when it is approved here (supply-chain safety, lab 17).
+allowBuilds:
+  "@prisma/engines": true
+  esbuild: true
+  prisma: true
+  sharp: false
+minimumReleaseAgeExclude:
+  - '@nestjs/common@12.7.6'
+  - '@nestjs/config@12.1.2'
+  - '@nestjs/core@12.7.6'
+  - '@nestjs/platform-node@12.7.6'
+  - '@nestjs/testing@12.7.6'

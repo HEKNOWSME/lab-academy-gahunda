@@ -1,0 +1,399 @@
+// Gahunda: many businesses in one database. Every table that belongs to a business carries business_id, and the
+// foreign keys include it, so a booking of the clinic can never point at a pitch of the football club.
+// The rules Prisma cannot write (no overlap, checks) are SQL in prisma/migrations.
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "esm"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Currency {
+  RWF
+  USD
+}
+
+enum BookingStatus {
+  PENDING
+  CONFIRMED
+  ARRIVED
+  DONE
+  NO_SHOW
+  CANCELLED
+}
+
+enum JobKind {
+  BOOKING_CONFIRMED
+  BOOKING_REMINDER
+  BOOKING_CANCELLED
+  PAYMENT_CHECK
+  PAYMENT_REFUND
+  FILE_SWEEP
+  FILE_EXPIRE
+}
+
+enum PaymentStatus {
+  STARTED
+  PAID
+  FAILED
+  REFUNDING
+  REFUNDED
+}
+
+enum LedgerKind {
+  DEPOSIT
+  REFUND
+}
+
+enum TicketStatus {
+  WAITING
+  CALLED
+  DONE
+  LEFT
+}
+
+enum Role {
+  OWNER
+  MANAGER
+  STAFF
+}
+
+model Business {
+  id            String   @id @default(uuid(7)) @db.Uuid
+  slug          String   @unique @db.VarChar(60)
+  name          String   @db.VarChar(80)
+  about         String   @default("") @db.VarChar(500)
+  /// IANA name, like Africa/Kigali: opening hours are wall-clock times there.
+  timeZone      String   @map("time_zone") @db.VarChar(60)
+  currency      Currency
+  /// A new start every so many minutes.
+  slotMinutes   Int      @default(30) @map("slot_minutes")
+  noticeMinutes Int      @default(0) @map("notice_minutes")
+  /// Has a waiting room: people who arrive get a number.
+  queue         Boolean  @default(false)
+  /// Has an automatic receptionist on its page.
+  assistant     Boolean  @default(false)
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  hours            OpeningHours[]
+  services         Service[]
+  resources        Resource[]
+  bookings         Booking[]
+  memberships      Membership[]
+  idempotencyKeys  IdempotencyKey[]
+  queueDays        QueueDay[]
+  queueTickets     QueueTicket[]
+  jobs             Job[]
+  payments         Payment[]
+  ledgerEntries    LedgerEntry[]
+  files            BookingFile[]
+  assistantAnswers AssistantAnswer[]
+
+  @@map("businesses")
+}
+
+model OpeningHours {
+  id         String   @id @default(uuid(7)) @db.Uuid
+  businessId String   @map("business_id") @db.Uuid
+  business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  /// ISO: 1 is Monday.
+  weekday    Int      @db.SmallInt
+  opens      String   @db.Char(5)
+  closes     String   @db.Char(5)
+
+  @@unique([businessId, weekday, opens])
+  @@map("opening_hours")
+}
+
+/// What is booked for a while: a nurse, a pitch, a chair.
+model Resource {
+  id         String   @id @default(uuid(7)) @db.Uuid
+  businessId String   @map("business_id") @db.Uuid
+  business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  name       String   @db.VarChar(80)
+
+  services     ServiceResource[]
+  bookings     Booking[]
+  queueTickets QueueTicket[]
+
+  @@unique([id, businessId])
+  @@unique([businessId, name])
+  @@map("resources")
+}
+
+model Service {
+  id            String   @id @default(uuid(7)) @db.Uuid
+  businessId    String   @map("business_id") @db.Uuid
+  business      Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  name          String   @db.VarChar(80)
+  minutes       Int
+  /// In the smallest unit of the business's currency.
+  priceAmount   Int      @map("price_amount")
+  depositAmount Int?     @map("deposit_amount")
+
+  resources    ServiceResource[]
+  bookings     Booking[]
+  queueTickets QueueTicket[]
+
+  @@unique([id, businessId])
+  @@unique([businessId, name])
+  @@map("services")
+}
+
+model ServiceResource {
+  businessId String   @map("business_id") @db.Uuid
+  serviceId  String   @map("service_id") @db.Uuid
+  resourceId String   @map("resource_id") @db.Uuid
+  service    Service  @relation(fields: [serviceId, businessId], references: [id, businessId], onDelete: Cascade)
+  resource   Resource @relation(fields: [resourceId, businessId], references: [id, businessId], onDelete: Cascade)
+
+  @@id([serviceId, resourceId])
+  @@index([resourceId])
+  @@map("service_resources")
+}
+
+model Booking {
+  id            String        @id @default(uuid(7)) @db.Uuid
+  businessId    String        @map("business_id") @db.Uuid
+  business      Business      @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  /// What the customer says on the phone, like K7M2QX.
+  reference     String        @db.Char(6)
+  serviceId     String        @map("service_id") @db.Uuid
+  service       Service       @relation(fields: [serviceId, businessId], references: [id, businessId], onDelete: Restrict)
+  resourceId    String        @map("resource_id") @db.Uuid
+  resource      Resource      @relation(fields: [resourceId, businessId], references: [id, businessId], onDelete: Restrict)
+  status        BookingStatus
+  startsAt      DateTime      @map("starts_at") @db.Timestamptz(3)
+  endsAt        DateTime      @map("ends_at") @db.Timestamptz(3)
+  /// Copied when booked: a later price change must not rewrite what was agreed.
+  priceAmount   Int           @map("price_amount")
+  depositAmount Int?          @map("deposit_amount")
+  customerName  String        @map("customer_name") @db.VarChar(80)
+  customerPhone String        @map("customer_phone") @db.VarChar(16)
+  /// Optional: where the confirmation and the reminder go.
+  customerEmail String?       @map("customer_email") @db.VarChar(254)
+  note          String        @default("") @db.VarChar(500)
+  /// Until when a PENDING booking holds its time without its deposit.
+  expiresAt     DateTime?     @map("expires_at") @db.Timestamptz(3)
+  createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  idempotencyKeys IdempotencyKey[]
+  queueTicket     QueueTicket?
+  jobs            Job[]
+  payments        Payment[]
+  files           BookingFile[]
+
+  @@unique([id, businessId])
+  @@unique([businessId, reference])
+  @@index([businessId, startsAt, id])
+  @@map("bookings")
+}
+
+/// Something to do later about a booking. It holds ids only: what the message says is read when it is sent.
+model Job {
+  id         String    @id @default(uuid(7)) @db.Uuid
+  businessId String    @map("business_id") @db.Uuid
+  business   Business  @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  kind       JobKind
+  bookingId  String    @map("booking_id") @db.Uuid
+  booking    Booking   @relation(fields: [bookingId, businessId], references: [id, businessId], onDelete: Cascade)
+  /// The booking, or the payment.
+  subjectId  String    @map("subject_id") @db.Uuid
+  runAt      DateTime  @map("run_at") @db.Timestamptz(3)
+  attempts   Int       @default(0)
+  doneAt     DateTime? @map("done_at") @db.Timestamptz(3)
+  lastError  String?   @map("last_error") @db.VarChar(300)
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([subjectId, kind])
+  @@index([doneAt, runAt])
+  @@map("jobs")
+}
+
+/// One question to the customer's phone, and what came of it.
+model Payment {
+  id         String        @id @default(uuid(7)) @db.Uuid
+  businessId String        @map("business_id") @db.Uuid
+  business   Business      @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  bookingId  String        @map("booking_id") @db.Uuid
+  booking    Booking       @relation(fields: [bookingId, businessId], references: [id, businessId], onDelete: Cascade)
+  phone      String        @db.VarChar(16)
+  amount     Int
+  currency   Currency
+  status     PaymentStatus
+  createdAt  DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  ledgerEntries LedgerEntry[]
+
+  @@unique([id, businessId])
+  @@index([bookingId])
+  @@map("payments")
+}
+
+/// Money that came in (above zero) or went back (below). Lines are added and never changed: the sum is what we hold.
+model LedgerEntry {
+  id         String     @id @default(uuid(7)) @db.Uuid
+  businessId String     @map("business_id") @db.Uuid
+  business   Business   @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  paymentId  String     @map("payment_id") @db.Uuid
+  payment    Payment    @relation(fields: [paymentId, businessId], references: [id, businessId], onDelete: Cascade)
+  kind       LedgerKind
+  amount     Int
+  createdAt  DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([paymentId, businessId, kind])
+  @@map("ledger_entries")
+}
+
+/// A file a customer sent along. The bytes are in storage; without a `key` nobody has checked them yet.
+model BookingFile {
+  id         String   @id @db.Uuid
+  businessId String   @map("business_id") @db.Uuid
+  business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  bookingId  String   @map("booking_id") @db.Uuid
+  booking    Booking  @relation(fields: [bookingId, businessId], references: [id, businessId], onDelete: Cascade)
+  name       String   @db.VarChar(200)
+  type       String   @db.VarChar(50)
+  size       Int
+  key        String?  @db.VarChar(200)
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([bookingId])
+  @@map("booking_files")
+}
+
+/// The last number given out on a day.
+model QueueDay {
+  businessId String   @map("business_id") @db.Uuid
+  business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  day        DateTime @db.Date
+  lastNumber Int      @map("last_number")
+
+  @@id([businessId, day])
+  @@map("queue_days")
+}
+
+/// Somebody who is here and waits, with a booking or without.
+model QueueTicket {
+  id         String       @id @default(uuid(7)) @db.Uuid
+  businessId String       @map("business_id") @db.Uuid
+  business   Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  day        DateTime     @db.Date
+  number     Int
+  serviceId  String       @map("service_id") @db.Uuid
+  service    Service      @relation(fields: [serviceId, businessId], references: [id, businessId], onDelete: Cascade)
+  /// Empty for a walk-in until a room calls them.
+  resourceId String?      @map("resource_id") @db.Uuid
+  resource   Resource?    @relation(fields: [resourceId, businessId], references: [id, businessId], onDelete: Cascade)
+  bookingId  String?      @map("booking_id") @db.Uuid
+  booking    Booking?     @relation(fields: [bookingId, businessId], references: [id, businessId], onDelete: Cascade)
+  name       String       @db.VarChar(80)
+  status     TicketStatus @default(WAITING)
+  /// Whose turn comes first: the time they booked, or the time a walk-in came.
+  turnAt     DateTime     @map("turn_at") @db.Timestamptz(3)
+  calledAt   DateTime?    @map("called_at") @db.Timestamptz(3)
+  createdAt  DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([bookingId, businessId])
+  @@unique([businessId, day, number])
+  @@map("queue_tickets")
+}
+
+/// One row per request a client may repeat. The same key gives the same booking, however often it is sent.
+model IdempotencyKey {
+  businessId  String   @map("business_id") @db.Uuid
+  business    Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  key         String   @db.VarChar(100)
+  /// The same key with another body is a client's bug, not a repeat.
+  requestHash String   @map("request_hash") @db.Char(64)
+  bookingId   String?  @map("booking_id") @db.Uuid
+  booking     Booking? @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@id([businessId, key])
+  @@index([bookingId])
+  @@map("idempotency_keys")
+}
+
+model User {
+  id           String   @id @default(uuid(7)) @db.Uuid
+  email        String   @unique @db.VarChar(254)
+  name         String   @db.VarChar(80)
+  passwordHash String   @map("password_hash") @db.VarChar(200)
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  memberships Membership[]
+  sessions    Session[]
+
+  @@map("users")
+}
+
+model Membership {
+  userId     String   @map("user_id") @db.Uuid
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  businessId String   @map("business_id") @db.Uuid
+  business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  role       Role
+
+  @@id([userId, businessId])
+  @@index([businessId])
+  @@map("memberships")
+}
+
+/// One bucket per visitor and rule, as the moment it would be full again. The key is a hash: no address is stored.
+model RateLimit {
+  key    String   @id @db.Char(64)
+  fullAt DateTime @map("full_at") @db.Timestamptz(3)
+
+  @@map("rate_limits")
+}
+
+/// Only a hash of the cookie's token: a copy of this table signs nobody in.
+model Session {
+  tokenHash String   @id @map("token_hash") @db.Char(64)
+  userId    String   @map("user_id") @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime @map("expires_at") @db.Timestamptz(3)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+enum AnsweredBy {
+  MODEL
+  RULES
+}
+
+/// What an answer cost and whether it helped. What people wrote is not here, except a question they gave us on purpose.
+model AssistantAnswer {
+  id         String     @id @default(uuid(7)) @db.Uuid
+  businessId String     @map("business_id") @db.Uuid
+  business   Business   @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  by         AnsweredBy
+  model      String?    @db.VarChar(80)
+  tokens     Int        @default(0)
+  ms         Int
+  helpful    Boolean?
+  /// Only after "this did not help", without phone numbers and emails, and for 90 days.
+  question   String?    @db.VarChar(500)
+  createdAt  DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([businessId, createdAt])
+  @@map("assistant_answers")
+}
+
+/// The tokens of all businesses on one day (UTC). They share one key, so they share one budget.
+model AssistantDay {
+  day    DateTime @id @db.Date
+  tokens Int
+
+  @@map("assistant_days")
+}

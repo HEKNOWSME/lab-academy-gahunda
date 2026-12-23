@@ -1,0 +1,16 @@
+// GitHub Codespaces, or "Reopen in Container" in VS Code: everything is installed and running when it opens.
+{
+  "name": "Gahunda",
+  "dockerComposeFile": "docker-compose.yml",
+  "service": "app",
+  "workspaceFolder": "/workspaces/${localWorkspaceFolderBasename}",
+  "forwardPorts": [3000, 4000],
+  "portsAttributes": {
+    "3000": { "label": "Gahunda", "onAutoForward": "openPreview" },
+    "4000": { "label": "API" }
+  },
+  "postCreateCommand": "bash .devcontainer/create.sh",
+  "customizations": {
+    "vscode": { "extensions": ["prisma.prisma", "vitest.explorer", "bradlc.vscode-tailwindcss", "ms-playwright.playwright"] }
+  }
+}

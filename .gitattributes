@@ -1,0 +1,2 @@
+# The same line endings on every computer: a script with Windows ones does not start in the dev container.
+* text=auto eol=lf
