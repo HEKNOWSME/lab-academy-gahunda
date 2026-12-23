@@ -1,11 +1,12 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { canBecome, type Booking, type BookingCreated, type CreateBooking } from '@gahunda/contract';
+import { dayBounds, dayOf, freeSlots, overlaps, retry } from '@gahunda/kit';
 import { Clock } from '../common/clock.js';
 import { notFound, ProblemException } from '../common/problem.js';
-import { manageToken, newReference, sameText } from '../common/secrets.js';
+import { manageToken, newReference, sameText, sha256 } from '../common/secrets.js';
 import type { Env } from '../config/env.js';
-import type { Prisma } from '../generated/prisma/client.js';
+import { Prisma } from '../generated/prisma/client.js';
 import { MessagesService } from '../messages/messages.service.js';
 import { PaymentsService } from '../payments/payments.service.js';
 import { EXCLUSION_VIOLATION, pgCode } from '../prisma/db-errors.js';
@@ -14,6 +15,7 @@ import { releaseHolds } from './holds.js';
 import { toBooking, WITH_NAMES, type BookingRow } from './view.js';
 
 type Tx = Prisma.TransactionClient;
+const isTaken = (error: unknown) => error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002';
 /** Long enough to pay from a phone, short enough that a pitch is not lost for the evening. */
 const HOLD_MINUTES = 30;
 const taken = () => new ProblemException(409, 'SLOT_TAKEN', 'Choose another time: this one was booked a moment ago');
@@ -29,14 +31,18 @@ export class BookingsService {
   ) {}
 
   /**
-   * Prototype: it looks whether the time is free and then books it. It works on a quiet day. The Idempotency-Key is not
-   * used yet, so a customer who presses twice on a bad connection books twice.
+   * Books a slot once, however many people want it and however often the request is repeated.
+   * 1. The idempotency key is claimed first: a repeat waits for the first to finish, then gets its booking.
+   * 2. The resource rows are locked, so rivals for the same nurse or pitch take turns.
+   * 3. The database's exclusion constraint has the last word, whatever this code does.
    */
-  async book(slug: string, input: CreateBooking, _key: string): Promise<BookingCreated> {
+  async book(slug: string, input: CreateBooking, key: string): Promise<BookingCreated> {
     const business = await this.prisma.business.findUnique({ where: { slug }, include: { hours: true } });
     if (!business) throw notFound('business');
+    const requestHash = sha256(JSON.stringify([input.serviceId, input.resourceId ?? null, Date.parse(input.startsAt), input.customerName, input.customerPhone, input.customerEmail ?? null, input.note]));
     try {
-      const row = await this.prisma.forTenant(business.id, (tx) => this.bookInside(tx, business, input));
+      // A reference is random: once in a long while it exists already, and the whole attempt runs again.
+      const row = await retry(() => this.prisma.forTenant(business.id, (tx) => this.bookInside(tx, business, input, key, requestHash)), { when: isTaken, baseMs: 5 });
       return { ...toBooking(row), manageToken: manageToken(this.config.get('APP_SECRET', { infer: true }), row.id) };
     } catch (error) {
       if (pgCode(error) === EXCLUSION_VIOLATION) throw taken();
@@ -44,20 +50,43 @@ export class BookingsService {
     }
   }
 
-  private async bookInside(tx: Tx, business: Prisma.BusinessGetPayload<{ include: { hours: true } }>, input: CreateBooking): Promise<BookingRow> {
+  private async bookInside(tx: Tx, business: Prisma.BusinessGetPayload<{ include: { hours: true } }>, input: CreateBooking, key: string, requestHash: string): Promise<BookingRow> {
     const now = this.clock.now();
     const businessId = business.id;
+
+    // ON CONFLICT DO NOTHING waits for a rival transaction with the same key to end.
+    const { count: claimed } = await tx.idempotencyKey.createMany({ data: [{ businessId, key, requestHash }], skipDuplicates: true });
+    if (!claimed) {
+      const first = await tx.idempotencyKey.findUniqueOrThrow({ where: { businessId_key: { businessId, key } }, include: { booking: { include: WITH_NAMES } } });
+      if (first.requestHash !== requestHash || !first.booking) throw new ProblemException(422, 'IDEMPOTENCY_MISMATCH');
+      return first.booking;
+    }
+
     const service = await tx.service.findFirst({
       where: { id: input.serviceId, businessId },
       include: { resources: { where: input.resourceId ? { resourceId: input.resourceId } : {}, select: { resourceId: true } } },
     });
     if (!service?.resources.length) throw notFound('service');
+
     const startsAt = new Date(input.startsAt);
     const span = { startsAt, endsAt: new Date(startsAt.getTime() + service.minutes * 60_000) };
+    const day = dayOf(startsAt, business.timeZone);
+    const offered = freeSlots({ day, timeZone: business.timeZone, hours: business.hours, minutes: service.minutes, every: business.slotMinutes, noticeMinutes: business.noticeMinutes, now });
+    if (!offered.some((s) => s.getTime() === startsAt.getTime())) throw new ProblemException(422, 'SLOT_UNAVAILABLE', 'Outside opening hours, in the past or too soon');
+
     const ids = service.resources.map((r) => r.resourceId);
-    const booked = await tx.booking.findMany({ where: { resourceId: { in: ids }, startsAt, status: { not: 'CANCELLED' } }, select: { resourceId: true } });
-    const resourceId = ids.find((id) => !booked.some((b) => b.resourceId === id));
+    // Always in the same order, or two transactions could each hold what the other waits for.
+    await tx.$queryRaw`SELECT id FROM resources WHERE id = ANY(${ids}::uuid[]) ORDER BY id FOR NO KEY UPDATE`;
+    await releaseHolds(tx, businessId, now);
+    const bounds = dayBounds(day, business.timeZone);
+    const booked = await tx.booking.findMany({
+      where: { resourceId: { in: ids }, status: { not: 'CANCELLED' }, startsAt: { lt: bounds.endsAt }, endsAt: { gt: bounds.startsAt } },
+      select: { resourceId: true, startsAt: true, endsAt: true },
+    });
+    const load = (id: string) => booked.filter((b) => b.resourceId === id).length;
+    const [resourceId] = ids.filter((id) => !booked.some((b) => b.resourceId === id && overlaps(b, span))).sort((a, b) => load(a) - load(b));
     if (!resourceId) throw taken();
+
     const row = await tx.booking.create({
       data: {
         businessId,
@@ -65,7 +94,7 @@ export class BookingsService {
         resourceId,
         reference: newReference(),
         status: service.depositAmount === null ? 'CONFIRMED' : 'PENDING',
-        expiresAt: service.depositAmount === null ? null : new Date(now.getTime() + HOLD_MINUTES * 60_000),
+        expiresAt: service.depositAmount === null ? null : new Date(Math.min(now.getTime() + HOLD_MINUTES * 60_000, startsAt.getTime())),
         ...span,
         priceAmount: service.priceAmount,
         depositAmount: service.depositAmount,
@@ -76,6 +105,7 @@ export class BookingsService {
       },
       include: WITH_NAMES,
     });
+    await tx.idempotencyKey.update({ where: { businessId_key: { businessId, key } }, data: { bookingId: row.id } });
     if (row.status === 'CONFIRMED') await this.messages.confirmed(tx, row);
     return row;
   }
