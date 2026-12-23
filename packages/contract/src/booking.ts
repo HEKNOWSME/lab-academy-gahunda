@@ -7,24 +7,35 @@ import { PageQuerySchema } from './page.js';
 export const BOOKING_STATUSES = ['PENDING', 'CONFIRMED', 'ARRIVED', 'DONE', 'NO_SHOW', 'CANCELLED'] as const;
 export type BookingStatus = (typeof BOOKING_STATUSES)[number];
 
-/** Prototype: every status may become every other. Lab 4 writes down what is allowed. */
+/** The state machine, as data: what each status may become. An empty list is an end. */
 export const BOOKING_TRANSITIONS: Record<BookingStatus, readonly BookingStatus[]> = {
-  PENDING: BOOKING_STATUSES,
-  CONFIRMED: BOOKING_STATUSES,
-  ARRIVED: BOOKING_STATUSES,
-  DONE: BOOKING_STATUSES,
-  NO_SHOW: BOOKING_STATUSES,
-  CANCELLED: BOOKING_STATUSES,
+  // Waiting for its deposit.
+  PENDING: ['CONFIRMED', 'CANCELLED'],
+  CONFIRMED: ['ARRIVED', 'NO_SHOW', 'CANCELLED'],
+  ARRIVED: ['DONE'],
+  DONE: [],
+  NO_SHOW: [],
+  CANCELLED: [],
 };
 export const canBecome = (from: BookingStatus, to: BookingStatus): boolean => BOOKING_TRANSITIONS[from].includes(to);
 
-/** Prototype: any text is a phone number. */
-export const PhoneSchema = z.string();
-export const OptionalEmailSchema = z.string().optional();
+/** E.164. A Rwandan number may be typed the local way: 0788 123 456 becomes +250788123456. */
+export const PhoneSchema = z
+  .string()
+  .max(30)
+  .transform((s) => s.replace(/[\s()-]/g, '').replace(/^0(?=7\d{8}$)/, '+250'))
+  .pipe(z.string().regex(/^\+[1-9]\d{7,14}$/, 'Write the number with its country code, like +250 788 123 456'));
+
+/** An empty box in a form is no email, not a wrong one. */
+export const OptionalEmailSchema = z
+  .string()
+  .trim()
+  .pipe(z.union([z.literal('').transform(() => undefined), z.email('Write it like name@example.com, or leave it empty').max(254)], 'Write it like name@example.com, or leave it empty'))
+  .optional();
 
 /** The fields without defaults: `.partial()` in zod 4 keeps defaults, and a PATCH would then overwrite. */
 const customer = {
-  customerName: z.string(),
+  customerName: z.string().trim().min(1, 'Your name').max(80),
   customerPhone: PhoneSchema,
   /** For the confirmation and a reminder. */
   customerEmail: OptionalEmailSchema,
@@ -35,7 +46,7 @@ export const CreateBookingSchema = z.object({
   serviceId: z.uuid(),
   /** Left out: any resource that is free. */
   resourceId: z.uuid().optional(),
-  startsAt: z.string(),
+  startsAt: z.iso.datetime({ offset: true }),
   note: z.string().trim().max(500).default(''),
 });
 export type CreateBooking = z.infer<typeof CreateBookingSchema>;
