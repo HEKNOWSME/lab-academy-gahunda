@@ -4,10 +4,11 @@ import { NodeAdapter, type NestNodeApplication } from '@nestjs/platform-node';
 import { AppModule } from './app.module.js';
 import { ProblemFilter, validationProblem } from './common/problem.js';
 import { requestId } from './common/request-id.js';
+import { requestLog } from './common/request-log.js';
 
 /** Everything the server and the tests must share: tests of an app set up differently prove little. */
 export function configureApp<T extends INestApplication>(app: T): T {
-  app.use(requestId);
+  app.use(requestId, requestLog);
   app.useGlobalPipes(new StandardSchemaValidationPipe({ exceptionFactory: validationProblem }));
   app.useGlobalFilters(new ProblemFilter());
   return app;

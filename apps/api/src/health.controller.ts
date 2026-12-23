@@ -1,12 +1,19 @@
-import { Controller, Get } from '@nestjs/common';
+import { Controller, Get, ServiceUnavailableException } from '@nestjs/common';
 import { Public } from './auth/access.js';
+import { PrismaService } from './prisma/prisma.service.js';
 
 @Controller('health')
 export class HealthController {
-  /** Prototype: it says yes as long as it can speak. */
+  constructor(private readonly prisma: PrismaService) {}
+
   @Public()
   @Get()
-  check(): { status: 'ok' } {
+  async check(): Promise<{ status: 'ok' }> {
+    try {
+      await this.prisma.$queryRaw`SELECT 1`;
+    } catch {
+      throw new ServiceUnavailableException('The database does not answer');
+    }
     return { status: 'ok' };
   }
 }
